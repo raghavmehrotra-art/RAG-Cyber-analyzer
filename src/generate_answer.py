@@ -1,10 +1,19 @@
+from functools import lru_cache
 from transformers import BartForConditionalGeneration, BartTokenizer
 
-model_name = "facebook/bart-large-cnn"
-tokenizer = BartTokenizer.from_pretrained(model_name)
-model = BartForConditionalGeneration.from_pretrained(model_name)
+MODEL_NAME = "facebook/bart-large-cnn"
+
+@lru_cache(maxsize=1)
+def _load_tokenizer():
+    return BartTokenizer.from_pretrained(MODEL_NAME)
+
+@lru_cache(maxsize=1)
+def _load_model():
+    return BartForConditionalGeneration.from_pretrained(MODEL_NAME)
 
 def answer_with_context(context, question):
+    tokenizer = _load_tokenizer()
+    model = _load_model()
     prompt = f"Context: {context}\n\nQuestion: {question}\n\nAnswer:"
     inputs = tokenizer([prompt], return_tensors="pt", max_length=1024, truncation=True)
     output_ids = model.generate(**inputs, max_length=200, num_beams=4)

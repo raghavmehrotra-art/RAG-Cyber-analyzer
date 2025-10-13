@@ -47,3 +47,17 @@ RAG-Cyber-analyzer/
 
 ### Run this app
 ```streamlit run src/app.py```
+
+### 1. Clone the Repository
+```git clone https://github.com/yourusername/cyber-rag-bart.git
+   cd cyber-rag-bart
+```
+### 2. Create a Virtual Environment (Recommended)
+```python3 -m venv ragenv
+   source ragenv/bin/activate          # On Windows: ragenv\Scripts\activate
+```
+
+### 3. Install Dependencies
+```pip install --upgrade pip
+   pip install -r requirements.txt
+```

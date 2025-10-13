@@ -50,6 +50,7 @@ st.markdown("""
         border: 1px solid #e5e7eb;
         margin: 1rem 0;
         box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.1);
+        color: #1f2937;
     }
     .answer-box {
         background-color: #ecfdf5;
@@ -57,6 +58,9 @@ st.markdown("""
         border-radius: 0.5rem;
         border-left: 4px solid #10b981;
         margin: 1rem 0;
+        color: #1f2937;
+        font-size: 1.05rem;
+        line-height: 1.6;
     }
     .metric-card {
         background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
@@ -71,7 +75,93 @@ st.markdown("""
 # Helper functions for PDF processing
 @st.cache_resource
 def load_embedding_model():
-    return SentenceTransformer('all-MiniLM-L6-v2')
+    import torch
+    try:
+        # Force CPU and disable meta device
+        torch.set_default_device('cpu')
+        
+        # Try loading with explicit parameters to avoid meta tensors
+        model = SentenceTransformer(
+            'all-MiniLM-L6-v2', 
+            device='cpu',
+            trust_remote_code=True,
+            cache_folder=None
+        )
+        
+        # Ensure model is on CPU and has real weights
+        model = model.cpu()
+        model.eval()
+        
+        # Test the model with a simple encoding
+        test_embedding = model.encode(["test"], convert_to_numpy=True)
+        if test_embedding is None or len(test_embedding) == 0:
+            raise Exception("Model test encoding failed")
+            
+        return model
+        
+    except Exception as e:
+        st.error(f"Error loading embedding model: {e}")
+        
+        # Try alternative approach with transformers directly
+        try:
+            from transformers import AutoTokenizer, AutoModel
+            import torch.nn.functional as F
+            
+            # Load tokenizer and model separately
+            tokenizer = AutoTokenizer.from_pretrained('sentence-transformers/all-MiniLM-L6-v2')
+            model = AutoModel.from_pretrained(
+                'sentence-transformers/all-MiniLM-L6-v2',
+                torch_dtype=torch.float32,
+                device_map=None
+            )
+            model = model.cpu()
+            model.eval()
+            
+            # Create a simple wrapper
+            class SimpleEmbeddingModel:
+                def __init__(self, tokenizer, model):
+                    self.tokenizer = tokenizer
+                    self.model = model
+                    
+                def encode(self, sentences, convert_to_numpy=True, show_progress_bar=False):
+                    if isinstance(sentences, str):
+                        sentences = [sentences]
+                    
+                    inputs = self.tokenizer(sentences, padding=True, truncation=True, return_tensors='pt')
+                    
+                    with torch.no_grad():
+                        outputs = self.model(**inputs)
+                        embeddings = outputs.last_hidden_state.mean(dim=1)
+                    
+                    if convert_to_numpy:
+                        return embeddings.cpu().numpy()
+                    return embeddings
+            
+            wrapper = SimpleEmbeddingModel(tokenizer, model)
+            
+            # Test the wrapper
+            test_embedding = wrapper.encode(["test"], convert_to_numpy=True)
+            if test_embedding is None or len(test_embedding) == 0:
+                raise Exception("Wrapper test encoding failed")
+                
+            return wrapper
+            
+        except Exception as e2:
+            st.error(f"Fallback model also failed: {e2}")
+            
+            # Last resort: try a different model
+            try:
+                model = SentenceTransformer(
+                    'paraphrase-MiniLM-L6-v2',
+                    device='cpu',
+                    trust_remote_code=True
+                )
+                model = model.cpu()
+                model.eval()
+                return model
+            except Exception as e3:
+                st.error(f"All models failed to load: {e3}")
+                return None
 
 def chunk_text(text, chunk_size=400):
     """Split text into chunks by word count"""
@@ -84,6 +174,11 @@ def chunk_text(text, chunk_size=400):
 def extract_text_from_pdf(pdf_file):
     """Extract text from uploaded PDF file"""
     try:
+        # Check file size (limit to 50MB)
+        if pdf_file.size > 50 * 1024 * 1024:
+            st.error(f"File {pdf_file.name} is too large (>50MB). Please upload a smaller file.")
+            return None
+            
         # Save uploaded file to temporary location
         with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as tmp_file:
             tmp_file.write(pdf_file.read())
@@ -92,74 +187,129 @@ def extract_text_from_pdf(pdf_file):
         # Extract text using PyMuPDF
         doc = fitz.open(tmp_path)
         text = ""
-        for page in doc:
-            text += page.get_text()
+        page_count = len(doc)
+        
+        if page_count == 0:
+            st.warning(f"PDF {pdf_file.name} appears to be empty.")
+            doc.close()
+            os.unlink(tmp_path)
+            return None
+            
+        for page_num, page in enumerate(doc):
+            try:
+                page_text = page.get_text()
+                text += page_text + "\n"
+            except Exception as e:
+                st.warning(f"Could not extract text from page {page_num + 1} of {pdf_file.name}: {e}")
+                continue
+                
         doc.close()
         
         # Clean up temp file
         os.unlink(tmp_path)
+        
+        if not text.strip():
+            st.warning(f"No text could be extracted from {pdf_file.name}. It might be a scanned PDF or image-based.")
+            return None
+            
         return text
+        
     except Exception as e:
-        st.error(f"Error extracting text from PDF: {e}")
+        st.error(f"Error extracting text from PDF {pdf_file.name}: {e}")
         return None
 
 def process_uploaded_pdfs(uploaded_files):
     """Process uploaded PDFs and create embeddings"""
-    model = load_embedding_model()
-    all_chunks = []
-    all_metadata = []
-    
-    progress_bar = st.progress(0)
-    status_text = st.empty()
-    
-    for idx, pdf_file in enumerate(uploaded_files):
-        status_text.text(f"Processing {pdf_file.name}...")
+    try:
+        model = load_embedding_model()
+        if model is None:
+            st.error("Could not load embedding model. Please try again.")
+            return None, None, None, None
+            
+        all_chunks = []
+        all_metadata = []
+        processed_files = []
         
-        # Extract text
-        text = extract_text_from_pdf(pdf_file)
-        if text:
-            # Chunk the text
-            chunks = chunk_text(text)
-            for chunk in chunks:
-                all_chunks.append(chunk)
-                all_metadata.append({"source": pdf_file.name})
+        progress_bar = st.progress(0)
+        status_text = st.empty()
         
-        progress_bar.progress((idx + 1) / len(uploaded_files))
-    
-    status_text.text("Creating embeddings...")
-    
-    if all_chunks:
-        # Create embeddings
-        embeddings = model.encode(all_chunks, convert_to_numpy=True)
+        for idx, pdf_file in enumerate(uploaded_files):
+            status_text.text(f"Processing {pdf_file.name}... ({idx + 1}/{len(uploaded_files)})")
+            
+            # Extract text
+            text = extract_text_from_pdf(pdf_file)
+            if text and text.strip():
+                # Chunk the text
+                chunks = chunk_text(text)
+                if chunks:
+                    for chunk in chunks:
+                        if chunk.strip():  # Only add non-empty chunks
+                            all_chunks.append(chunk)
+                            all_metadata.append({"source": pdf_file.name})
+                    processed_files.append(pdf_file.name)
+                    st.success(f"✓ Processed {pdf_file.name}: {len(chunks)} chunks")
+                else:
+                    st.warning(f"No valid chunks created from {pdf_file.name}")
+            else:
+                st.warning(f"Could not extract meaningful text from {pdf_file.name}")
+            
+            progress_bar.progress((idx + 1) / len(uploaded_files))
         
-        # Create FAISS index
-        dimension = embeddings.shape[1]
-        index = faiss.IndexFlatL2(dimension)
-        index.add(embeddings)
+        if not all_chunks:
+            status_text.text("No valid content found in uploaded files.")
+            st.error("No text content could be extracted from the uploaded PDFs.")
+            progress_bar.empty()
+            return None, None, None, None
         
-        status_text.empty()
-        progress_bar.empty()
+        status_text.text(f"Creating embeddings for {len(all_chunks)} chunks...")
         
-        return index, all_chunks, all_metadata, model
-    else:
-        status_text.empty()
-        progress_bar.empty()
+        try:
+            # Create embeddings with error handling
+            embeddings = model.encode(all_chunks, convert_to_numpy=True, show_progress_bar=False)
+            
+            # Create FAISS index
+            dimension = embeddings.shape[1]
+            index = faiss.IndexFlatL2(dimension)
+            index.add(embeddings.astype(np.float32))
+            
+            status_text.empty()
+            progress_bar.empty()
+            
+            st.success(f"Successfully processed {len(processed_files)} PDF(s) with {len(all_chunks)} text chunks")
+            
+            return index, all_chunks, all_metadata, model
+            
+        except Exception as e:
+            st.error(f"Error creating embeddings: {e}")
+            status_text.empty()
+            progress_bar.empty()
+            return None, None, None, None
+            
+    except Exception as e:
+        st.error(f"Error processing PDFs: {e}")
         return None, None, None, None
 
 def search_uploaded_docs(query, index, texts, metadata, model, top_k=3):
     """Search through uploaded documents"""
-    q_emb = model.encode([query])
-    q_emb = np.asarray(q_emb, dtype=np.float32)
-    if q_emb.ndim == 1:
-        q_emb = q_emb.reshape(1, -1)
-    
-    n = index.ntotal
-    if n == 0:
+    try:
+        if model is None:
+            return []
+            
+        q_emb = model.encode([query], convert_to_numpy=True, show_progress_bar=False)
+        q_emb = np.asarray(q_emb, dtype=np.float32)
+        if q_emb.ndim == 1:
+            q_emb = q_emb.reshape(1, -1)
+        
+        n = index.ntotal
+        if n == 0:
+            return []
+        
+        k = min(int(top_k), n)
+        D, I = index.search(q_emb, k)
+        return [(texts[i], metadata[i]) for i in I[0] if i >= 0 and i < len(texts)]
+    except Exception as e:
+        st.error(f"Error searching uploaded docs: {e}")
         return []
-    
-    k = min(int(top_k), n)
-    D, I = index.search(q_emb, k)
-    return [(texts[i], metadata[i]) for i in I[0] if i >= 0]
 
 # Initialize session state
 if 'uploaded_index' not in st.session_state:

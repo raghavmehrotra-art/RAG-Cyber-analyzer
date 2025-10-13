@@ -19,21 +19,21 @@ A Retrieval-Augmented Generation (RAG) pipeline that lets your company **query c
 
 ## Project Structure
 
-cyber-rag-bart/
+RAG-Cyber-analyzer/
 │
 ├── data/
-│   ├── raw_pdfs/                # your company PDFs
-│   └── processed_texts/         # extracted text files
+│ ├── raw_pdfs/ # your company PDFs
+│ └── processed_texts/ # extracted text files
 │
 ├── embeddings/
-│   └── faiss_index/             # vector database files
+│ └── faiss_index/ # vector database files
 │
 ├── src/
-│   ├── extract_text.py          # PDF → clean text
-│   ├── create_embeddings.py     # chunk text + make embeddings
-│   ├── retrieve_context.py      # semantic search layer
-│   ├── generate_answer.py       # use BART for final answer
-│   └── app.py                   # main API / Streamlit UI
+│ ├── extract_text.py # PDF → clean text
+│ ├── create_embeddings.py # chunk text + make embeddings
+│ ├── retrieve_context.py # semantic search layer
+│ ├── generate_answer.py # BART model for answers
+│ └── app.py # Streamlit UI
 │
 ├── requirements.txt
 └── README.md

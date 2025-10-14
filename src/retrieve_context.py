@@ -4,6 +4,9 @@ import faiss
 faiss.omp_set_num_threads(1)
 from functools import lru_cache
 from sentence_transformers import SentenceTransformer
+from transformers import AutoTokenizer, AutoModelForSequenceClassification
+import torch
+import math
 
 BASE_DIR = os.path.dirname(__file__)
 INDEX_DIR = os.path.abspath(os.path.join(BASE_DIR, "..", "embeddings", "faiss_index"))
@@ -120,9 +123,6 @@ def get_relevant_chunks(query, top_k=3):
         
         # Encode query with error handling
         q_emb = model.encode([query], convert_to_numpy=True, show_progress_bar=False)
-        
-        if isinstance(q_emb, list):
-            q_emb = np.array(q_emb)
         q_emb = np.asarray(q_emb, dtype=np.float32)
         if q_emb.ndim == 1:
             q_emb = q_emb.reshape(1, -1)
@@ -139,6 +139,70 @@ def get_relevant_chunks(query, top_k=3):
     except Exception as e:
         print(f"Error in get_relevant_chunks: {e}")
         return []
+
+@lru_cache(maxsize=1)
+def _load_mnli():
+    try:
+        tok = AutoTokenizer.from_pretrained('facebook/bart-large-mnli')
+        clf = AutoModelForSequenceClassification.from_pretrained(
+            'facebook/bart-large-mnli',
+            torch_dtype=torch.float32,
+            device_map=None
+        )
+        clf.eval()
+        return tok, clf
+    except Exception as e:
+        print(f"Failed to load MNLI model: {e}")
+        return None, None
+
+@torch.no_grad()
+def _mnli_entailment_scores(query, candidates, batch_size=8):
+    tok, clf = _load_mnli()
+    if tok is None or clf is None or not candidates:
+        return [0.0] * len(candidates)
+    scores = []
+    for i in range(0, len(candidates), batch_size):
+        batch = candidates[i:i+batch_size]
+        inputs = tok([query] * len(batch), batch, return_tensors='pt', padding=True, truncation=True, max_length=512)
+        outputs = clf(**inputs)
+        logits = outputs.logits
+        probs = torch.softmax(logits, dim=-1)
+        entailment = probs[:, 2]  # label order: contradiction, neutral, entailment
+        scores.extend(entailment.cpu().tolist())
+    return scores
+
+def get_relevant_chunks_mnli(query, top_k=3, initial_k=10):
+    try:
+        # First retrieve with embeddings
+        initial = get_relevant_chunks(query, top_k=min(initial_k, max(top_k*3, top_k)))
+        if not initial:
+            return []
+        texts_only = [t for t, _ in initial]
+        scores = _mnli_entailment_scores(query, texts_only)
+        ranked = sorted(zip(initial, scores), key=lambda x: x[1], reverse=True)
+        top = [pair[0] for pair in ranked[:top_k]]
+        return top
+    except Exception as e:
+        print(f"Error in get_relevant_chunks_mnli: {e}")
+        return get_relevant_chunks(query, top_k)
+
+def rerank_by_mnli(query, pairs, top_k=None):
+    """Rerank a list of (text, metadata) pairs by MNLI entailment score.
+    Returns the reranked list, optionally truncated to top_k.
+    """
+    try:
+        if not pairs:
+            return []
+        texts_only = [t for t, _ in pairs]
+        scores = _mnli_entailment_scores(query, texts_only)
+        ranked = sorted(zip(pairs, scores), key=lambda x: x[1], reverse=True)
+        result = [p for (p, s) in ranked]
+        if top_k:
+            result = result[:top_k]
+        return result
+    except Exception as e:
+        print(f"Error in rerank_by_mnli: {e}")
+        return pairs
 
 if __name__ == "__main__":
     print(get_relevant_chunks("What is the vulnerability found in firewall?"))

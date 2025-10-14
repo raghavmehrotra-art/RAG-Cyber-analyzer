@@ -49,7 +49,7 @@ def _load_model():
             tokenizer = AutoTokenizer.from_pretrained('sentence-transformers/all-MiniLM-L6-v2')
             model = AutoModel.from_pretrained(
                 'sentence-transformers/all-MiniLM-L6-v2',
-                torch_dtype=torch.float32,
+                dtype=torch.float32,
                 device_map=None
             )
             model = model.cpu()
@@ -146,7 +146,7 @@ def _load_mnli():
         tok = AutoTokenizer.from_pretrained('facebook/bart-large-mnli')
         clf = AutoModelForSequenceClassification.from_pretrained(
             'facebook/bart-large-mnli',
-            torch_dtype=torch.float32,
+            dtype=torch.float32,
             device_map=None
         )
         clf.eval()

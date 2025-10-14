@@ -18,7 +18,7 @@ def _load_model():
         # Force CPU usage and proper weight loading
         model = BartForConditionalGeneration.from_pretrained(
             MODEL_NAME, 
-            torch_dtype=torch.float32,
+            dtype=torch.float32,
             device_map=None,
             local_files_only=False
         )
@@ -29,7 +29,7 @@ def _load_model():
         # Fallback to smaller model
         model = BartForConditionalGeneration.from_pretrained(
             "facebook/bart-base",
-            torch_dtype=torch.float32,
+            dtype=torch.float32,
             device_map=None
         )
         model.eval()

@@ -517,3 +517,4 @@ else:
 # Footer
 st.markdown("---")
 st.caption("RAG-based Cybersecurity Analyzer | Powered by BART + FAISS + Sentence Transformers | Upload PDFs for instant analysis")
+st.caption("Build by Ramakrushna")
